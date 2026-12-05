@@ -7,6 +7,7 @@ Financial Analysis Calculation Engine
 
 from typing import Dict, List, Optional, Tuple
 from decimal import Decimal, ROUND_HALF_UP
+import re
 import numpy as np
 from dataclasses import dataclass
 from enum import Enum
@@ -14,6 +15,31 @@ from enum import Enum
 from src.core.logging import get_logger
 
 logger = get_logger("financial_calculator")
+
+_QUARTER_PERIOD = re.compile(r"^\d{4}Q([1-4])$")
+
+
+def ytd_annualization_factor(report_type: Optional[str], year_quarter: Optional[str]) -> float:
+    """
+    年化係數（flow 對 stock 的比率用）
+
+    Convention: Taiwan quarterly income and cash-flow statements are
+    year-to-date cumulative ('2026Q3' = Q1–Q3), while balance-sheet items are
+    point-in-time. Ratios that divide a flow by a stock (ROE, ROA, ROIC,
+    turnovers/days, cash-flow-to-balance-sheet ratios) scale the flow by 4/n
+    so Q1–Q3 figures are comparable with annual ones. Flow/flow ratios
+    (margins, interest coverage) are never scaled.
+
+    Returns 4/n for report_type 'quarterly' with year_quarter 'YYYYQn',
+    n in 1..3; otherwise 1.0 (Q4, annual, or missing metadata).
+    """
+    if (report_type or "").lower() != "quarterly" or not year_quarter:
+        return 1.0
+    match = _QUARTER_PERIOD.match(year_quarter.strip().upper())
+    if not match:
+        return 1.0
+    n = int(match.group(1))
+    return 4.0 / n if n < 4 else 1.0
 
 
 class FinancialHealth(Enum):
@@ -110,6 +136,9 @@ class FinancialRatios:
     free_cash_flow_yield: float
     cash_flow_adequacy_ratio: float
 
+    # flow 項目年化係數（1.0 = 未年化；見 ytd_annualization_factor）
+    annualization_factor: float = 1.0
+
 
 class FinancialCalculator:
     """財務分析計算引擎主類別"""
@@ -139,12 +168,15 @@ class FinancialCalculator:
         )
         
         try:
+            # 季報損益／現金流量為年初至今累計，flow 對 stock 的比率需年化
+            k = ytd_annualization_factor(statements.report_type, statements.year_quarter)
+
             # 計算各類比率
             structure_ratios = self._calculate_structure_ratios(statements)
-            liquidity_ratios = self._calculate_liquidity_ratios(statements)
-            efficiency_ratios = self._calculate_efficiency_ratios(statements, previous_statements)
-            profitability_ratios = self._calculate_profitability_ratios(statements)
-            cash_flow_ratios = self._calculate_cash_flow_ratios(statements)
+            liquidity_ratios = self._calculate_liquidity_ratios(statements, k)
+            efficiency_ratios = self._calculate_efficiency_ratios(statements, previous_statements, k)
+            profitability_ratios = self._calculate_profitability_ratios(statements, k)
+            cash_flow_ratios = self._calculate_cash_flow_ratios(statements, k)
             
             # 合併所有比率結果
             ratios = FinancialRatios(
@@ -184,7 +216,9 @@ class FinancialCalculator:
                 operating_cash_ratio=cash_flow_ratios['operating_cash_ratio'],
                 cash_flow_to_debt_ratio=cash_flow_ratios['cash_flow_to_debt_ratio'],
                 free_cash_flow_yield=cash_flow_ratios['free_cash_flow_yield'],
-                cash_flow_adequacy_ratio=cash_flow_ratios['cash_flow_adequacy_ratio']
+                cash_flow_adequacy_ratio=cash_flow_ratios['cash_flow_adequacy_ratio'],
+
+                annualization_factor=k
             )
             
             logger.calculation_log(
@@ -228,11 +262,13 @@ class FinancialCalculator:
             logger.warning(f"財務結構比率計算警告: {e}")
             return self._default_structure_ratios()
     
-    def _calculate_liquidity_ratios(self, statements: FinancialStatements) -> Dict[str, float]:
-        """計算償債能力比率"""
+    def _calculate_liquidity_ratios(self, statements: FinancialStatements,
+                                    annualization: float = 1.0) -> Dict[str, float]:
+        """計算償債能力比率（annualization 只套用在與 stock 混用的 flow 項目）"""
         try:
             quick_assets = (statements.current_assets - 
                           statements.inventory)
+            k = annualization
             
             return {
                 'current_ratio': self._safe_divide(
@@ -247,13 +283,14 @@ class FinancialCalculator:
                     statements.cash_and_equivalents,
                     statements.current_liabilities
                 ),
+                # flow / flow：不年化
                 'interest_coverage_ratio': self._safe_divide(
                     statements.operating_income,
                     statements.interest_expense
                 ),
                 'debt_service_coverage_ratio': self._safe_divide(
-                    statements.operating_cash_flow,
-                    statements.interest_expense + statements.short_term_debt
+                    float(statements.operating_cash_flow) * k,
+                    float(statements.interest_expense) * k + float(statements.short_term_debt)
                 )
             }
         except Exception as e:
@@ -261,8 +298,9 @@ class FinancialCalculator:
             return self._default_liquidity_ratios()
     
     def _calculate_efficiency_ratios(self, statements: FinancialStatements,
-                                   previous_statements: Optional[FinancialStatements]) -> Dict[str, float]:
-        """計算經營能力比率"""
+                                   previous_statements: Optional[FinancialStatements],
+                                   annualization: float = 1.0) -> Dict[str, float]:
+        """計算經營能力比率（營收／銷貨成本依 annualization 年化）"""
         try:
             # 計算平均值（如果有前期資料）
             if previous_statements:
@@ -283,10 +321,12 @@ class FinancialCalculator:
                 avg_total_assets = statements.total_assets
                 avg_ppe = statements.total_assets - statements.current_assets
             
-            # 計算周轉率
-            receivables_turnover = self._safe_divide(statements.revenue, avg_receivables)
-            inventory_turnover = self._safe_divide(statements.cost_of_revenue, avg_inventory)
-            payables_turnover = self._safe_divide(statements.cost_of_revenue, avg_payables)
+            # 計算周轉率（flow 年化後再除以 stock）
+            revenue = float(statements.revenue) * annualization
+            cost_of_revenue = float(statements.cost_of_revenue) * annualization
+            receivables_turnover = self._safe_divide(revenue, avg_receivables)
+            inventory_turnover = self._safe_divide(cost_of_revenue, avg_inventory)
+            payables_turnover = self._safe_divide(cost_of_revenue, avg_payables)
             
             # 計算天數
             dso = 365 / receivables_turnover if receivables_turnover > 0 else 0
@@ -296,8 +336,8 @@ class FinancialCalculator:
             return {
                 'receivables_turnover': receivables_turnover,
                 'inventory_turnover': inventory_turnover,
-                'total_asset_turnover': self._safe_divide(statements.revenue, avg_total_assets),
-                'fixed_asset_turnover': self._safe_divide(statements.revenue, avg_ppe),
+                'total_asset_turnover': self._safe_divide(revenue, avg_total_assets),
+                'fixed_asset_turnover': self._safe_divide(revenue, avg_ppe),
                 'days_sales_outstanding': dso,
                 'days_inventory_outstanding': dio,
                 'days_payable_outstanding': dpo,
@@ -307,17 +347,19 @@ class FinancialCalculator:
             logger.warning(f"經營能力比率計算警告: {e}")
             return self._default_efficiency_ratios()
     
-    def _calculate_profitability_ratios(self, statements: FinancialStatements) -> Dict[str, float]:
-        """計算獲利能力比率"""
+    def _calculate_profitability_ratios(self, statements: FinancialStatements,
+                                        annualization: float = 1.0) -> Dict[str, float]:
+        """計算獲利能力比率（報酬率年化；利潤率為 flow/flow 不年化）"""
         try:
             invested_capital = statements.shareholders_equity + statements.long_term_debt
             tax_rate = self._estimate_tax_rate(statements)
             nopat = float(statements.operating_income) * (1 - tax_rate)
+            net_income = float(statements.net_income) * annualization
             
             return {
-                'roa': self._safe_divide(statements.net_income, statements.total_assets),
-                'roe': self._safe_divide(statements.net_income, statements.shareholders_equity),
-                'roic': self._safe_divide(nopat, invested_capital),
+                'roa': self._safe_divide(net_income, statements.total_assets),
+                'roe': self._safe_divide(net_income, statements.shareholders_equity),
+                'roic': self._safe_divide(nopat * annualization, invested_capital),
                 'gross_margin': self._safe_divide(statements.gross_profit, statements.revenue),
                 'operating_margin': self._safe_divide(statements.operating_income, statements.revenue),
                 'net_margin': self._safe_divide(statements.net_income, statements.revenue),
@@ -327,27 +369,31 @@ class FinancialCalculator:
             logger.warning(f"獲利能力比率計算警告: {e}")
             return self._default_profitability_ratios()
     
-    def _calculate_cash_flow_ratios(self, statements: FinancialStatements) -> Dict[str, float]:
-        """計算現金流量比率"""
+    def _calculate_cash_flow_ratios(self, statements: FinancialStatements,
+                                    annualization: float = 1.0) -> Dict[str, float]:
+        """計算現金流量比率（現金流量為 YTD flow，對 stock 時年化）"""
         try:
             total_debt = statements.short_term_debt + statements.long_term_debt
+            k = annualization
+            operating_cash_flow = float(statements.operating_cash_flow) * k
+            free_cash_flow = float(statements.free_cash_flow) * k
             
             return {
                 'operating_cash_ratio': self._safe_divide(
-                    statements.operating_cash_flow,
+                    operating_cash_flow,
                     statements.current_liabilities
                 ),
                 'cash_flow_to_debt_ratio': self._safe_divide(
-                    statements.operating_cash_flow,
+                    operating_cash_flow,
                     total_debt
                 ),
                 'free_cash_flow_yield': self._safe_divide(
-                    statements.free_cash_flow,
+                    free_cash_flow,
                     statements.total_assets
                 ),
                 'cash_flow_adequacy_ratio': self._safe_divide(
-                    statements.free_cash_flow,
-                    statements.capex + statements.current_liabilities
+                    free_cash_flow,
+                    float(statements.capex) * k + float(statements.current_liabilities)
                 )
             }
         except Exception as e:
