@@ -8,11 +8,12 @@ Valuation Models
 from typing import Dict, List, Optional, Tuple, Union
 from decimal import Decimal, ROUND_HALF_UP
 import numpy as np
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 import math
 
 from src.core.logging import get_logger
+from src.services.financial_calculator import STATEMENT_AMOUNT_UNIT_TWD, ytd_annualization_factor
 
 logger = get_logger("valuation_models")
 
@@ -27,9 +28,24 @@ class ValuationMethod(Enum):
     ASSET = "資產重置法"
 
 
+# 預測期上限（年）；與 API / MCP 輸入的成長率清單長度上限一致
+MAX_FORECAST_YEARS = 10
+
+# 折現率與永續成長率的最小差距（避免浮點誤差讓 r ≈ g 通過檢查而得到天文數字終值）
+MIN_DISCOUNT_GROWTH_SPREAD = 1e-9
+
+# DCF 模型輸出的貨幣單位：元（新台幣）。財報金額為千元，需乘 STATEMENT_AMOUNT_UNIT_TWD。
+DCF_AMOUNT_UNIT = "TWD"
+
+
 @dataclass
 class DCFParameters:
-    """DCF評價參數"""
+    """DCF評價參數
+
+    預測期：若提供 ``revenue_growth_rates``，預測年數一律等於清單長度
+    （1..MAX_FORECAST_YEARS），``forecast_years`` 會被改寫為該值，使投影、折現
+    與終值折現年數一致；未提供成長率時才使用 ``forecast_years``（預設 5）。
+    """
     # 預測期參數
     forecast_years: int = 5
     revenue_growth_rates: List[float] = field(default_factory=list)
@@ -50,6 +66,15 @@ class DCFParameters:
     # 風險調整參數
     country_risk_premium: float = 0.02
     company_risk_premium: float = 0.01
+
+    def __post_init__(self):
+        if self.revenue_growth_rates:
+            self.revenue_growth_rates = [float(r) for r in self.revenue_growth_rates]
+            self.forecast_years = len(self.revenue_growth_rates)
+        if not 1 <= int(self.forecast_years) <= MAX_FORECAST_YEARS:
+            raise ValueError(
+                f"預測年數必須介於 1 到 {MAX_FORECAST_YEARS} 年（成長率清單長度 {self.forecast_years}）"
+            )
 
 
 # 由財報推導的公司別 DCF 營運參數（其餘欄位沿用 DCFParameters 預設值）
@@ -144,6 +169,83 @@ def derive_dcf_parameters(statements) -> Tuple[Dict[str, float], Dict[str, str]]
 
 
 @dataclass
+class CompanyDCFBase:
+    """由財報與公司基本資料整理出的 DCF 基期輸入（金額單位：元）"""
+    base_revenue: float
+    base_revenue_source: str
+    annualization_factor: float
+    statement_revenue: float          # 財報原值換算為元（季報為年初至今累計）
+    net_debt: float
+    net_debt_source: str
+    shares_outstanding: Optional[int]
+    shares_source: str
+    statement_period: Optional[str] = None
+
+
+def resolve_shares_outstanding(value) -> Tuple[Optional[int], str]:
+    """流通股數（股）；缺值或非正數回傳 (None, 原因)，絕不以預設股數代替"""
+    number = _as_float(value)
+    if number is None or number <= 0:
+        return None, "unavailable: companies.outstanding_shares is missing"
+    return int(number), "companies.outstanding_shares (shares)"
+
+
+def company_dcf_base(statements, outstanding_shares=None) -> CompanyDCFBase:
+    """
+    由最新財報整理 DCF 基期營收、淨負債與流通股數，並統一換算為「元」。
+
+    - 基期營收 = revenue × ytd_annualization_factor × STATEMENT_AMOUNT_UNIT_TWD。
+      台灣季報損益為年初至今累計，Q1–Q3 以 4/n 線性年化（忽略季節性），
+      Q4 / 年報不調整。
+    - 淨負債 = (short_term_debt + long_term_debt − cash_and_equivalents) × 千元換算；
+      三者皆為 0（載入時 NULL → 0）視為無資料，淨負債取 0 並標註。
+    - 流通股數單位為「股」（companies.outstanding_shares），缺值時為 None。
+    """
+    unit = STATEMENT_AMOUNT_UNIT_TWD
+    revenue = _as_float(getattr(statements, "revenue", None)) or 0.0
+    period = getattr(statements, "year_quarter", None)
+    report_type = getattr(statements, "report_type", None)
+    k = ytd_annualization_factor(report_type, period)
+
+    base_revenue = revenue * k * unit
+    if k != 1.0:
+        base_source = (
+            f"derived: revenue ({period} year-to-date) × {k:.4f} annualisation × "
+            f"{unit} (thousand NTD → NTD)"
+        )
+    else:
+        base_source = f"derived: revenue ({period or 'latest'}) × {unit} (thousand NTD → NTD)"
+
+    short_debt = _as_float(getattr(statements, "short_term_debt", None)) or 0.0
+    long_debt = _as_float(getattr(statements, "long_term_debt", None)) or 0.0
+    cash = _as_float(getattr(statements, "cash_and_equivalents", None)) or 0.0
+    if short_debt or long_debt or cash:
+        net_debt = (short_debt + long_debt - cash) * unit
+        net_debt_source = (
+            "derived: (short_term_debt + long_term_debt - cash_and_equivalents) × "
+            f"{unit} (thousand NTD → NTD)"
+        )
+        if not (short_debt or long_debt):
+            net_debt_source += "; debt fields are 0/missing, so this may overstate net cash"
+    else:
+        net_debt = 0.0
+        net_debt_source = "default: 0 (no debt or cash data in statement)"
+
+    shares, shares_source = resolve_shares_outstanding(outstanding_shares)
+    return CompanyDCFBase(
+        base_revenue=base_revenue,
+        base_revenue_source=base_source,
+        annualization_factor=k,
+        statement_revenue=revenue * unit,
+        net_debt=net_debt,
+        net_debt_source=net_debt_source,
+        shares_outstanding=shares,
+        shares_source=shares_source,
+        statement_period=period,
+    )
+
+
+@dataclass
 class DDMParameters:
     """DDM股利折現模型參數"""
     dividend_growth_rate: float = 0.05
@@ -164,7 +266,7 @@ class RelativeValuationParameters:
 class ValuationResult:
     """評價結果"""
     valuation_method: ValuationMethod
-    fair_value_per_share: float
+    fair_value_per_share: Optional[float]
     current_price: Optional[float] = None
     upside_downside: Optional[float] = None
     
@@ -187,23 +289,32 @@ class ValuationResult:
     # 計算明細
     calculation_details: Dict[str, Union[float, List[float]]] = field(default_factory=dict)
 
+    # 無法計算每股價值時的原因（例如缺流通股數）
+    per_share_unavailable_reason: Optional[str] = None
+
 
 class DCFValuationModel:
-    """現金流折現評價模型"""
+    """現金流折現評價模型
+
+    慣例：年末折現（無 mid-year convention）；第 t 年自由現金流折現 t 期，
+    終值 = FCF_N × (1+g) / (r − g) 折現 N 期，N = params.forecast_years。
+    金額單位與 base_revenue / net_debt 相同（API 與 MCP 皆傳入「元」），
+    每股價值 = 權益價值 / 流通股數（股）。
+    """
     
     def __init__(self, parameters: DCFParameters):
         self.params = parameters
         
     def calculate_enterprise_value(self, base_revenue: float, 
                                  net_debt: float = 0,
-                                 shares_outstanding: int = 1000000) -> ValuationResult:
+                                 shares_outstanding: Optional[int] = None) -> ValuationResult:
         """
         計算企業價值
         
         Args:
-            base_revenue: 基期營收
-            net_debt: 淨負債
-            shares_outstanding: 流通股數
+            base_revenue: 基期營收（元，年度化）
+            net_debt: 淨負債（元；負值代表淨現金）
+            shares_outstanding: 流通股數（股）；None 或非正數時不計算每股價值
             
         Returns:
             ValuationResult: 評價結果
@@ -216,33 +327,43 @@ class DCFValuationModel:
         )
         
         try:
+            if self.params.discount_rate - self.params.terminal_growth_rate <= MIN_DISCOUNT_GROWTH_SPREAD:
+                raise ValueError(
+                    f"折現率 ({self.params.discount_rate:.2%}) 必須大於永續成長率 "
+                    f"({self.params.terminal_growth_rate:.2%})"
+                )
+
             # 1. 預測自由現金流
             projected_fcf = self._project_free_cash_flows(base_revenue)
             
             # 2. 計算現值
             pv_fcf = self._calculate_present_values(projected_fcf)
             
-            # 3. 計算終值
+            # 3. 計算終值（年末折現 N = 預測期長度）
+            horizon = len(projected_fcf)
             terminal_fcf = projected_fcf[-1] * (1 + self.params.terminal_growth_rate)
             terminal_value = terminal_fcf / (self.params.discount_rate - self.params.terminal_growth_rate)
-            pv_terminal_value = terminal_value / ((1 + self.params.discount_rate) ** self.params.forecast_years)
+            pv_terminal_value = terminal_value / ((1 + self.params.discount_rate) ** horizon)
             
             # 4. 計算企業價值
             enterprise_value = sum(pv_fcf) + pv_terminal_value
             
             # 5. 計算股權價值
-            equity_value = enterprise_value - net_debt
-            fair_value_per_share = equity_value / shares_outstanding
+            equity_value = enterprise_value - (net_debt or 0)
+            shares, shares_reason = resolve_shares_outstanding(shares_outstanding)
+            fair_value_per_share = equity_value / shares if shares else None
             
             # 6. 終值占比
-            terminal_value_percentage = (pv_terminal_value / enterprise_value) * 100
+            terminal_value_percentage = (
+                (pv_terminal_value / enterprise_value) * 100 if enterprise_value else None
+            )
             
             result = ValuationResult(
                 valuation_method=ValuationMethod.DCF,
                 fair_value_per_share=fair_value_per_share,
                 enterprise_value=enterprise_value,
                 equity_value=equity_value,
-                shares_outstanding=shares_outstanding,
+                shares_outstanding=shares,
                 dcf_value=sum(pv_fcf),
                 terminal_value=pv_terminal_value,
                 terminal_value_percentage=terminal_value_percentage,
@@ -257,8 +378,12 @@ class DCFValuationModel:
                     'projected_fcf': projected_fcf,
                     'pv_fcf': pv_fcf,
                     'terminal_fcf': terminal_fcf,
-                    'base_revenue': base_revenue
-                }
+                    'terminal_value_undiscounted': terminal_value,
+                    'forecast_years': horizon,
+                    'base_revenue': base_revenue,
+                    'net_debt': net_debt or 0,
+                },
+                per_share_unavailable_reason=None if shares else shares_reason,
             )
             
             logger.calculation_log(
@@ -276,18 +401,19 @@ class DCFValuationModel:
             logger.error(f"DCF評價計算失敗: {e}")
             raise
     
+    def _growth_rate(self, year: int) -> float:
+        """第 year 年（0 起算）營收成長率；未提供成長率時採遞減預設值"""
+        if year < len(self.params.revenue_growth_rates):
+            return self.params.revenue_growth_rates[year]
+        return max(0.02, 0.15 * (0.8 ** year))
+
     def _project_free_cash_flows(self, base_revenue: float) -> List[float]:
-        """預測自由現金流"""
+        """預測自由現金流（FCF = NOPAT + D&A − CapEx − ΔWC）"""
         fcf_projections = []
         current_revenue = base_revenue
         
         for year in range(self.params.forecast_years):
-            # 使用指定的成長率或預設值
-            if year < len(self.params.revenue_growth_rates):
-                growth_rate = self.params.revenue_growth_rates[year]
-            else:
-                # 使用遞減成長率
-                growth_rate = max(0.02, 0.15 * (0.8 ** year))
+            growth_rate = self._growth_rate(year)
             
             # 預測營收
             projected_revenue = current_revenue * (1 + growth_rate)
@@ -301,11 +427,11 @@ class DCFValuationModel:
             # 計算EBIT
             ebit = ebitda - depreciation
             
-            # 計算稅後營業利益 (NOPAT)
-            nopat = ebit * (1 - self.params.tax_rate)
+            # 計算稅後營業利益 (NOPAT)：虧損年度不產生負稅額（無退稅）
+            nopat = ebit - max(ebit, 0.0) * self.params.tax_rate
             
-            # 計算資本支出
-            capex = projected_revenue * self.params.capex_rate
+            # 計算資本支出（capex_rate 為正數比率，一律視為現金流出）
+            capex = projected_revenue * abs(self.params.capex_rate)
             
             # 計算營運資金變動
             wc_investment = (projected_revenue - current_revenue) * self.params.working_capital_rate
@@ -330,70 +456,45 @@ class DCFValuationModel:
     
     def perform_sensitivity_analysis(self, base_revenue: float,
                                    net_debt: float = 0,
-                                   shares_outstanding: int = 1000000) -> Dict[str, Dict[str, float]]:
+                                   shares_outstanding: Optional[int] = None) -> Dict[str, Dict[str, Optional[float]]]:
         """
         敏感性分析
-        
-        測試關鍵參數變動對評價結果的影響
+
+        測試關鍵參數變動對評價結果的影響；回傳相對基準情境的權益價值
+        （= 每股價值，股數不變）變動百分比。每個情境都以 self.params 的複本
+        計算，不會改動模型本身的參數；折現率 ≤ 永續成長率的組合回傳 None。
         """
-        base_result = self.calculate_enterprise_value(base_revenue, net_debt, shares_outstanding)
-        base_price = base_result.fair_value_per_share
-        
+        base_equity = self.calculate_enterprise_value(base_revenue, net_debt, shares_outstanding).equity_value
+
+        def _change(**overrides) -> Optional[float]:
+            scenario = replace(self.params, **overrides)
+            if scenario.discount_rate - scenario.terminal_growth_rate <= MIN_DISCOUNT_GROWTH_SPREAD or not base_equity:
+                return None
+            result = DCFValuationModel(scenario).calculate_enterprise_value(
+                base_revenue, net_debt, shares_outstanding
+            )
+            return ((result.equity_value - base_equity) / abs(base_equity)) * 100
+
+        p = self.params
         sensitivity_results = {}
         
         # 折現率敏感性 (-2% ~ +2%)
-        discount_rates = [
-            self.params.discount_rate - 0.02,
-            self.params.discount_rate - 0.01,
-            self.params.discount_rate,
-            self.params.discount_rate + 0.01,
-            self.params.discount_rate + 0.02
-        ]
-        
-        discount_sensitivity = {}
-        for rate in discount_rates:
-            temp_params = self.params
-            temp_params.discount_rate = rate
-            temp_model = DCFValuationModel(temp_params)
-            result = temp_model.calculate_enterprise_value(base_revenue, net_debt, shares_outstanding)
-            change_pct = ((result.fair_value_per_share - base_price) / base_price) * 100
-            discount_sensitivity[f"{rate:.1%}"] = change_pct
-        
-        sensitivity_results['折現率敏感性'] = discount_sensitivity
+        sensitivity_results['折現率敏感性'] = {
+            f"{rate:.1%}": _change(discount_rate=rate)
+            for rate in (round(p.discount_rate + d, 10) for d in (-0.02, -0.01, 0.0, 0.01, 0.02))
+        }
         
         # 終值成長率敏感性 (0% ~ 5%)
-        terminal_rates = [0.00, 0.01, 0.02, 0.03, 0.04, 0.05]
-        terminal_sensitivity = {}
+        sensitivity_results['終值成長率敏感性'] = {
+            f"{rate:.1%}": _change(terminal_growth_rate=rate)
+            for rate in (0.00, 0.01, 0.02, 0.03, 0.04, 0.05)
+        }
         
-        for rate in terminal_rates:
-            temp_params = self.params
-            temp_params.terminal_growth_rate = rate
-            temp_model = DCFValuationModel(temp_params)
-            result = temp_model.calculate_enterprise_value(base_revenue, net_debt, shares_outstanding)
-            change_pct = ((result.fair_value_per_share - base_price) / base_price) * 100
-            terminal_sensitivity[f"{rate:.1%}"] = change_pct
-        
-        sensitivity_results['終值成長率敏感性'] = terminal_sensitivity
-        
-        # EBITDA邊際率敏感性 (-5% ~ +5%)
-        ebitda_margins = [
-            self.params.ebitda_margin * 0.8,
-            self.params.ebitda_margin * 0.9,
-            self.params.ebitda_margin,
-            self.params.ebitda_margin * 1.1,
-            self.params.ebitda_margin * 1.2
-        ]
-        
-        ebitda_sensitivity = {}
-        for margin in ebitda_margins:
-            temp_params = self.params
-            temp_params.ebitda_margin = margin
-            temp_model = DCFValuationModel(temp_params)
-            result = temp_model.calculate_enterprise_value(base_revenue, net_debt, shares_outstanding)
-            change_pct = ((result.fair_value_per_share - base_price) / base_price) * 100
-            ebitda_sensitivity[f"{margin:.1%}"] = change_pct
-        
-        sensitivity_results['EBITDA邊際率敏感性'] = ebitda_sensitivity
+        # EBITDA邊際率敏感性 (×0.8 ~ ×1.2)
+        sensitivity_results['EBITDA邊際率敏感性'] = {
+            f"{margin:.1%}": _change(ebitda_margin=margin)
+            for margin in (p.ebitda_margin * f for f in (0.8, 0.9, 1.0, 1.1, 1.2))
+        }
         
         return sensitivity_results
 

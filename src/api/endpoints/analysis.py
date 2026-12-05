@@ -4,7 +4,7 @@ Analysis API Endpoints
 =====================
 
 對齊真實服務層簽名的分析端點：
-- POST /analysis/dcf             DCF 現金流折現評價（無狀態，不需 DB）
+- POST /analysis/dcf             DCF 現金流折現評價（顯式參數優先，缺者由 DB 財報補齊）
 - POST /analysis/peer-comparison 同業比較（顯式提供資料，不需 DB）
 - POST /analysis/risk-assessment 綜合風險評估（DB-backed，需公司財務資料）
 """
@@ -31,7 +31,14 @@ from src.services.peer_analysis import (
     PeerCompanyData,
 )
 from src.services.risk_assessment import RiskAssessmentEngine
-from src.services.valuation_models import DCFParameters, DCFValuationModel
+from src.services.valuation_models import (
+    DCF_AMOUNT_UNIT,
+    DCFParameters,
+    DCFValuationModel,
+    company_dcf_base,
+    derive_dcf_parameters,
+    resolve_shares_outstanding,
+)
 from src.services.data_service import CompanyDataService, FinancialDataService
 
 router = APIRouter()
@@ -47,38 +54,84 @@ def _to_industry_benchmark(d) -> IndustryBenchmark:
     return IndustryBenchmark(**d.model_dump())
 
 
+# 可由公司財報／基本資料補齊的請求欄位；全部顯式提供時端點不查 DB（完全無狀態）
+_DCF_COMPANY_FIELDS = ("base_revenue", "shares_outstanding", "net_debt", "ebitda_margin", "tax_rate", "capex_rate")
+# 可由財報推導的營運參數（請求中顯式提供者優先）
+_DCF_OPERATING_FIELDS = ("ebitda_margin", "tax_rate", "capex_rate")
+
+
 @router.post("/dcf", response_model=StandardResponse)
 async def calculate_dcf_valuation(request: DCFValuationRequest):
-    """DCF 現金流折現評價（含敏感性分析；缺 base_revenue/shares 時自動由 DB 取得）"""
-    base_revenue = request.base_revenue
-    shares_outstanding = request.shares_outstanding
+    """DCF 現金流折現評價（含敏感性分析）
 
-    # 自動補齊基期營收與流通股數
-    if base_revenue is None or shares_outstanding is None:
+    請求中顯式提供的欄位優先；其餘由最新財報補齊：營運參數以
+    derive_dcf_parameters 推導、基期營收由「千元」換算為「元」並年化 Q1–Q3
+    累計值、淨負債取自財報、流通股數取自公司資料。查無流通股數時
+    fair_value_per_share 為 None（不再以 1,000,000 股代替）。
+    所有金額單位為元（amount_unit = "TWD"）；預測年數 = 成長率清單長度。
+    """
+    explicit = request.model_fields_set
+
+    def _given(name: str) -> bool:
+        return name in explicit and getattr(request, name) is not None
+
+    statements = None
+    if not all(_given(f) for f in _DCF_COMPANY_FIELDS):
         statements = await FinancialDataService().get_latest_financial_statements(request.company_id)
-        if statements is None or not statements.revenue:
-            raise HTTPException(status_code=404, detail=f"找不到公司 {request.company_id} 的財務資料")
-        if base_revenue is None:
-            # DB 財務資料以「千元」為單位，DCF 模型以「元」為單位
-            base_revenue = statements.revenue * 1000
-        if shares_outstanding is None:
-            info = await CompanyDataService().get_company_basic_info(request.company_id)
-            shares_outstanding = (info or {}).get("outstanding_shares") or 1_000_000
+        if statements is not None and not statements.revenue:
+            statements = None
+    if statements is None and request.base_revenue is None:
+        raise HTTPException(status_code=404, detail=f"找不到公司 {request.company_id} 的財務資料")
 
-    params = DCFParameters(
-        forecast_years=request.forecast_years,
-        revenue_growth_rates=request.revenue_growth_rates,
-        ebitda_margin=request.ebitda_margin,
-        tax_rate=request.tax_rate,
-        capex_rate=request.capex_rate,
-        working_capital_rate=request.working_capital_rate,
-        discount_rate=request.discount_rate,
-        terminal_growth_rate=request.terminal_growth_rate,
-    )
+    shares_input = request.shares_outstanding
+    if shares_input is None:
+        info = await CompanyDataService().get_company_basic_info(request.company_id)
+        shares_input = (info or {}).get("outstanding_shares")
+    base = company_dcf_base(statements, shares_input) if statements is not None else None
 
-    base_revenue = float(base_revenue)
-    net_debt = float(request.net_debt) if request.net_debt is not None else 0.0
-    shares_outstanding = int(shares_outstanding or 1_000_000)
+    derived, derived_sources = derive_dcf_parameters(statements) if statements is not None else ({}, {})
+    sources = {"revenue_growth_rates": "input", "forecast_years": "derived: len(revenue_growth_rates)"}
+    operating = {}
+    for name in _DCF_OPERATING_FIELDS:
+        if name in explicit:
+            operating[name], sources[name] = getattr(request, name), "input"
+        elif name in derived:
+            operating[name], sources[name] = derived[name], derived_sources[name]
+        else:
+            operating[name], sources[name] = getattr(request, name), "default"
+    if "depreciation_rate" in derived:
+        operating["depreciation_rate"] = derived["depreciation_rate"]
+    sources["depreciation_rate"] = derived_sources.get("depreciation_rate", "default")
+    for name in ("working_capital_rate", "discount_rate", "terminal_growth_rate"):
+        sources[name] = "input" if name in explicit else "default"
+
+    try:
+        params = DCFParameters(
+            revenue_growth_rates=request.revenue_growth_rates,
+            working_capital_rate=request.working_capital_rate,
+            discount_rate=request.discount_rate,
+            terminal_growth_rate=request.terminal_growth_rate,
+            **operating,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    if request.base_revenue is not None:
+        base_revenue, sources["base_revenue"] = float(request.base_revenue), "input"
+    else:
+        base_revenue, sources["base_revenue"] = base.base_revenue, base.base_revenue_source
+
+    if "net_debt" in explicit:
+        net_debt, sources["net_debt"] = float(request.net_debt or 0), "input"
+    elif base is not None:
+        net_debt, sources["net_debt"] = base.net_debt, base.net_debt_source
+    else:
+        net_debt, sources["net_debt"] = 0.0, "default: 0"
+
+    if request.shares_outstanding is not None:
+        shares_outstanding, sources["shares_outstanding"] = request.shares_outstanding, "input"
+    else:
+        shares_outstanding, sources["shares_outstanding"] = resolve_shares_outstanding(shares_input)
 
     model = DCFValuationModel(params)
     result = model.calculate_enterprise_value(base_revenue, net_debt, shares_outstanding)
@@ -89,9 +142,33 @@ async def calculate_dcf_valuation(request: DCFValuationRequest):
             base_revenue, net_debt, shares_outstanding
         )
 
+    data = {
+        "valuation": asdict(result),
+        "sensitivity_analysis": sensitivity,
+        "amount_unit": DCF_AMOUNT_UNIT,
+        "statement_period": getattr(statements, "year_quarter", None),
+    }
+    if request.include_assumptions:
+        data["assumptions"] = {
+            "revenue_growth_rates": params.revenue_growth_rates,
+            "forecast_years": params.forecast_years,
+            "terminal_growth_rate": params.terminal_growth_rate,
+            "discount_rate": params.discount_rate,
+            "ebitda_margin": params.ebitda_margin,
+            "depreciation_rate": params.depreciation_rate,
+            "tax_rate": params.tax_rate,
+            "capex_rate": params.capex_rate,
+            "working_capital_rate": params.working_capital_rate,
+            "base_revenue": base_revenue,
+            "annualization_factor": base.annualization_factor if base is not None and request.base_revenue is None else 1.0,
+            "net_debt": net_debt,
+            "shares_outstanding": shares_outstanding,
+        }
+        data["assumption_sources"] = sources
+
     return StandardResponse(
         success=True,
-        data={"valuation": asdict(result), "sensitivity_analysis": sensitivity},
+        data=data,
         meta={
             "company_id": request.company_id,
             "model_type": "DCF",

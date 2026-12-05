@@ -18,6 +18,16 @@ logger = get_logger("financial_calculator")
 
 _QUARTER_PERIOD = re.compile(r"^\d{4}Q([1-4])$")
 
+# 金額單位慣例（Amount unit convention）
+# -------------------------------------
+# financial_statements 的所有金額欄位與 companies.capital_amount 皆以「千元新台幣」
+# 儲存（TWSE OpenAPI 財報原始單位；scripts/init_db.py 與
+# database/init/02_sample_data.sql 亦同，例：2330 capital_amount 2,593,037,230 千元
+# = 25,930,372,299 股 × 面額 10 元）。companies.outstanding_shares 單位為「股」，
+# eps 單位為「元／股」。比率（flow/flow、flow/stock）與單位無關；凡是要把財報金額
+# 與股數相除（每股價值）或與以「元」表示的輸入混用時，必須先乘上此常數換算成元。
+STATEMENT_AMOUNT_UNIT_TWD = 1000
+
 
 def ytd_annualization_factor(report_type: Optional[str], year_quarter: Optional[str]) -> float:
     """
@@ -53,7 +63,7 @@ class FinancialHealth(Enum):
 
 @dataclass
 class FinancialStatements:
-    """財務報表資料結構"""
+    """財務報表資料結構（金額單位：千元新台幣，見 STATEMENT_AMOUNT_UNIT_TWD；eps 為元／股）"""
     # 資產負債表項目
     current_assets: Decimal
     non_current_assets: Decimal

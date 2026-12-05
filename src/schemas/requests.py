@@ -5,7 +5,7 @@ Request Models
 定義所有API端點的請求資料結構和驗證規則
 """
 
-from pydantic import BaseModel, field_validator, Field
+from pydantic import BaseModel, field_validator, Field, model_validator
 from typing import List, Optional, Dict, Any
 from decimal import Decimal
 from enum import Enum
@@ -97,8 +97,8 @@ class DCFValuationRequest(BaseModel):
     company_id: str = Field(..., pattern=r"^\d{4}$", description="公司代碼")
     
     # 基本參數
-    base_revenue: Optional[Decimal] = Field(None, gt=0, description="基期營收")
-    forecast_years: int = Field(5, ge=3, le=10, description="預測年數")
+    base_revenue: Optional[Decimal] = Field(None, gt=0, description="基期營收（元，年度）；省略則由財報年化並換算")
+    forecast_years: int = Field(5, ge=3, le=10, description="預測年數（以 revenue_growth_rates 長度為準）")
     
     # 成長率參數
     revenue_growth_rates: List[float] = Field(
@@ -121,8 +121,8 @@ class DCFValuationRequest(BaseModel):
     terminal_growth_rate: float = Field(0.03, ge=0.0, le=0.1, description="終值成長率")
     
     # 其他參數
-    net_debt: Optional[Decimal] = Field(0, description="淨負債")
-    shares_outstanding: Optional[int] = Field(None, gt=0, description="流通股數")
+    net_debt: Optional[Decimal] = Field(0, description="淨負債（元）；省略則由財報推導")
+    shares_outstanding: Optional[int] = Field(None, gt=0, description="流通股數（股）；省略則由公司資料取得")
     
     # 分析選項
     sensitivity_analysis: bool = Field(True, description="是否進行敏感性分析")
@@ -136,11 +136,17 @@ class DCFValuationRequest(BaseModel):
                 raise ValueError("營收成長率必須在-50%到100%之間")
         return v
 
-    @field_validator("discount_rate", "terminal_growth_rate")
-    @classmethod
-    def validate_rates_relationship(cls, v, info):
-        # 這裡需要在模型驗證後檢查折現率大於終值成長率
-        return v
+    @model_validator(mode="after")
+    def validate_horizon_and_rates(self):
+        # 預測年數由成長率清單長度決定；顯式給出且不一致時視為矛盾輸入
+        if "forecast_years" in self.model_fields_set and self.forecast_years != len(self.revenue_growth_rates):
+            raise ValueError(
+                f"forecast_years ({self.forecast_years}) 必須等於 revenue_growth_rates 的長度 "
+                f"({len(self.revenue_growth_rates)})；預測年數以成長率清單為準"
+            )
+        if self.discount_rate <= self.terminal_growth_rate:
+            raise ValueError("折現率必須大於終值成長率")
+        return self
 
 
 class DDMValuationRequest(BaseModel):

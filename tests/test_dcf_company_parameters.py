@@ -14,7 +14,7 @@ import pytest
 
 from src.mcp_server.server import MCPServer
 from src.mcp_server.tools import DCFValuationInput
-from src.services.data_service import FinancialDataService
+from src.services.data_service import CompanyDataService, FinancialDataService
 from src.services.valuation_models import DCFParameters, derive_dcf_parameters
 
 DEFAULTS = DCFParameters()
@@ -120,7 +120,11 @@ def _patch_statements(monkeypatch, statements):
     async def fake_latest(self, company_id):
         return statements
 
+    async def fake_info(self, company_id):
+        return {"company_id": company_id, "outstanding_shares": 25_930_372_299}
+
     monkeypatch.setattr(FinancialDataService, "get_latest_financial_statements", fake_latest)
+    monkeypatch.setattr(CompanyDataService, "get_company_basic_info", fake_info)
 
 
 def _input(**kw):

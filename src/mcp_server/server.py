@@ -40,7 +40,13 @@ from src.mcp_server.tools import (
 )
 
 # 引入業務邏輯服務
-from src.services.valuation_models import DCFParameters, DCFValuationModel, derive_dcf_parameters
+from src.services.valuation_models import (
+    DCF_AMOUNT_UNIT,
+    DCFParameters,
+    DCFValuationModel,
+    company_dcf_base,
+    derive_dcf_parameters,
+)
 from src.services.risk_assessment import RiskAssessmentEngine
 from src.services.data_service import CompanyDataService, FinancialDataService, IndustryDataService
 from src.services.report_service import ReportService
@@ -384,13 +390,19 @@ class MCPServer:
         """執行DCF估值（對齊 DCFValuationModel）
 
         營運參數（EBITDA 利潤率、折舊率、稅率、資本支出率）由最新財報推導，
-        缺資料的欄位才沿用 DCFParameters 預設值；輸出的 assumption_sources
-        標明每個參數來源（input / derived / default），供報告揭露。
+        缺資料的欄位才沿用 DCFParameters 預設值。基期營收由財報「千元」換算為
+        「元」並將 Q1–Q3 年初至今累計營收年化；淨負債取自財報；流通股數取自
+        companies.outstanding_shares，缺值時每股價值回傳 None 並附原因。
+        預測年數 = 成長率清單長度。所有金額單位為元（amount_unit = "TWD"）。
+        輸出的 assumption_sources 標明每個參數來源（input / derived / default）。
         """
         fin_svc = FinancialDataService()
         statements = await fin_svc.get_latest_financial_statements(input_data.company_id)
         if statements is None or not statements.revenue:
             raise ValueError(f"找不到公司 {input_data.company_id} 的財務資料")
+
+        info = await CompanyDataService().get_company_basic_info(input_data.company_id)
+        base = company_dcf_base(statements, (info or {}).get("outstanding_shares"))
 
         derived, sources = derive_dcf_parameters(statements)
         explicit_discount = input_data.discount_rate is not None
@@ -402,11 +414,19 @@ class MCPServer:
         )
         model = DCFValuationModel(params)
         result = await asyncio.to_thread(
-            model.calculate_enterprise_value, float(statements.revenue)
+            model.calculate_enterprise_value,
+            base.base_revenue, base.net_debt, base.shares_outstanding,
         )
+        if input_data.perform_sensitivity_analysis:
+            result.sensitivity_analysis = await asyncio.to_thread(
+                model.perform_sensitivity_analysis,
+                base.base_revenue, base.net_debt, base.shares_outstanding,
+            )
         output = _to_dict(result)
+        output["amount_unit"] = DCF_AMOUNT_UNIT
         output["assumptions"] = {
             "revenue_growth_rates": params.revenue_growth_rates,
+            "forecast_years": params.forecast_years,
             "terminal_growth_rate": params.terminal_growth_rate,
             "discount_rate": params.discount_rate,
             "ebitda_margin": params.ebitda_margin,
@@ -414,15 +434,24 @@ class MCPServer:
             "tax_rate": params.tax_rate,
             "capex_rate": params.capex_rate,
             "working_capital_rate": params.working_capital_rate,
+            "base_revenue": base.base_revenue,
+            "statement_revenue": base.statement_revenue,
+            "annualization_factor": base.annualization_factor,
+            "net_debt": base.net_debt,
+            "shares_outstanding": base.shares_outstanding,
         }
         output["assumption_sources"] = {
             "revenue_growth_rates": "input",
+            "forecast_years": "derived: len(revenue_growth_rates)",
             "terminal_growth_rate": "input",
             "discount_rate": "input" if explicit_discount else "default",
             **sources,
             "working_capital_rate": "default",
+            "base_revenue": base.base_revenue_source,
+            "net_debt": base.net_debt_source,
+            "shares_outstanding": base.shares_source,
         }
-        output["statement_period"] = getattr(statements, "year_quarter", None)
+        output["statement_period"] = base.statement_period
         return output
 
     async def _execute_risk_assessment(
