@@ -53,6 +53,7 @@ MODULES = [
     "src.services.taiwan_mock_source",
     "src.services.twse_backup",
     "src.services.yahoo_tw_source",
+    "src.services.mops_statements",
     # services - file processing
     "src.services.excel_processor",
     "src.services.pdf_processor",

@@ -1,0 +1,2 @@
+# Keep official MOPS response fixtures byte-exact (Big5 + CRLF)
+tests/fixtures/mops/*.html -text
