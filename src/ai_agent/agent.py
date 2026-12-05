@@ -55,6 +55,18 @@ class AgentRole(str, Enum):
     PORTFOLIO_ADVISOR = "portfolio_advisor"  # 投資組合顧問
 
 
+def _json_default(obj: Any) -> Any:
+    """工具結果可能含 Decimal（資料庫金額）、日期等，轉成模型讀得懂的 JSON 值"""
+    from decimal import Decimal
+    from datetime import date, datetime
+
+    if isinstance(obj, Decimal):
+        return float(obj)
+    if isinstance(obj, (datetime, date)):
+        return obj.isoformat()
+    return str(obj)
+
+
 class TaskType(str, Enum):
     """任務類型"""
     COMPANY_ANALYSIS = "company_analysis"          # 公司分析
@@ -197,10 +209,27 @@ class FinancialAnalystAgent:
    - 說明: {tool['description']}
    - 類別: {tool['category']}
    - 預估執行時間: {tool['estimated_execution_time_ms']}ms
+   - 輸入參數: {self._describe_input_params(tool.get('input_schema') or {})}
 """
             descriptions.append(desc)
         
         return "\n".join(descriptions)
+
+    @staticmethod
+    def _describe_input_params(schema: Dict[str, Any]) -> str:
+        """把工具的 JSON Schema 壓成一行參數說明，讓模型規劃時用正確的參數名稱"""
+        properties = schema.get("properties") or {}
+        if not properties:
+            return "無"
+        required = set(schema.get("required") or [])
+        parts = []
+        for name, spec in properties.items():
+            kind = spec.get("type") or ("enum" if "enum" in spec else "any")
+            if "enum" in spec:
+                kind = "|".join(str(v) for v in spec["enum"])
+            flag = "必填" if name in required else "選填"
+            parts.append(f"{name}({kind}, {flag})")
+        return ", ".join(parts)
     
     async def analyze(
         self,
@@ -343,8 +372,8 @@ class FinancialAnalystAgent:
 任務類型: {state.task_type.value}
 
 你需要決定:
-1. 應該調用哪些工具 (從上面的8個工具中選擇)
-2. 每個工具的輸入參數
+1. 應該調用哪些工具 (只能從系統提示列出的工具中選擇，名稱必須完全一致)
+2. 每個工具的輸入參數 (參數名稱必須與工具的「輸入參數」完全一致，公司代號一律用 company_id)
 3. 工具調用的順序
 
 請以JSON格式回答:
@@ -368,8 +397,8 @@ class FinancialAnalystAgent:
 - 輸入參數完整且符合工具定義
 - 只選擇必要的工具，不要過度調用"""
         
-        # 解析JSON回應
-        response_text = await self.llm.complete(planning_prompt, max_tokens=2000)
+        # 解析JSON回應（規劃時一定要帶 system prompt，模型才看得到工具清單與參數）
+        response_text = await self.llm.complete(planning_prompt, max_tokens=2000, system=self.system_prompt)
         
         # 提取JSON (可能被```json包裹)
         if "```json" in response_text:
@@ -383,20 +412,46 @@ class FinancialAnalystAgent:
         
         try:
             plan = json.loads(response_text.strip())
-            
-            # 如果沒有指定company_id但工具需要，使用用戶提供的
-            if company_id:
-                for tool_name, inputs in plan["tool_inputs"].items():
-                    if "company_id" in inputs and not inputs["company_id"]:
-                        inputs["company_id"] = company_id
-            
-            return plan
+            return self._sanitize_plan(plan, state.task_type, company_id)
         except json.JSONDecodeError as e:
             logger.error("Failed to parse plan JSON", error=str(e), response_length=len(response_text))
             
             # 回退計畫: 基於任務類型的預設工具
             return self._get_default_plan(state.task_type, company_id)
     
+    def _sanitize_plan(
+        self, plan: Dict[str, Any], task_type: TaskType, company_id: Optional[str]
+    ) -> Dict[str, Any]:
+        """
+        過濾模型規劃結果：
+        - 丟掉不存在的工具（模型可能自行發明工具名稱）與工具不認得的參數
+        - 工具需要 company_id 而規劃沒給時，補上使用者指定的公司代號
+        - 模型列了工具但全部不存在時，改用任務類型的預設計畫（模型刻意不呼叫工具則照原樣）
+        """
+        tools = plan.get("tools") or []
+        tool_inputs = plan.get("tool_inputs") or {}
+        valid, dropped = [], []
+        for name in tools:
+            (valid if name in self.mcp_server.tools else dropped).append(name)
+        if dropped:
+            logger.warning("Plan referenced unknown tools", dropped_tools=dropped)
+        if dropped and not valid:
+            # 模型想用工具但全部名稱都不存在：改用預設計畫，避免報告完全沒有數據
+            return self._get_default_plan(task_type, company_id)
+
+        cleaned_inputs: Dict[str, Dict[str, Any]] = {}
+        for name in valid:
+            inputs = dict(tool_inputs.get(name) or {})
+            schema_fields = getattr(self.mcp_server.tools[name].input_schema, "model_fields", {})
+            if schema_fields:
+                # 模型自創的參數（例如 company_code）直接丟掉，避免誤導或觸發驗證錯誤
+                inputs = {k: v for k, v in inputs.items() if k in schema_fields}
+            if company_id and "company_id" in schema_fields and not inputs.get("company_id"):
+                inputs["company_id"] = company_id
+            cleaned_inputs[name] = inputs
+
+        return {**plan, "tools": valid, "tool_inputs": cleaned_inputs, "dropped_tools": dropped}
+
     def _get_default_plan(self, task_type: TaskType, company_id: Optional[str]) -> Dict[str, Any]:
         """獲取預設計畫 (當AI規劃失敗時使用)"""
         
@@ -509,7 +564,7 @@ class FinancialAnalystAgent:
         
         for tool_name, result in tool_results.items():
             context_parts.append(f"\n### {tool_name}\n")
-            context_parts.append(f"```json\n{json.dumps(result, indent=2, ensure_ascii=False)}\n```\n")
+            context_parts.append(f"```json\n{json.dumps(result, indent=2, ensure_ascii=False, default=_json_default)}\n```\n")
         
         context = "\n".join(context_parts)
         
