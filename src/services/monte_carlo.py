@@ -41,7 +41,8 @@ class MonteCarloDCF:
         growth_rates = rng.normal(self.growth_rate_mean, self.growth_rate_std, simulations)
 
         # 裁切到合理範圍
-        discount_rates = np.clip(discount_rates, 0.03, 0.30)
+        # 折現率下限需高於永續成長率，否則終值公式無意義（舊版會讓該情境變成 0 元）
+        discount_rates = np.clip(discount_rates, max(0.03, self.terminal_growth_rate + 0.01), 0.30)
         growth_rates = np.clip(growth_rates, -0.20, 0.30)
 
         fair_values = np.empty(simulations)

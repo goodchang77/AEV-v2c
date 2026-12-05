@@ -164,6 +164,7 @@ async def monte_carlo_valuation(request: MonteCarloRequest):
     shares_outstanding = request.shares_outstanding
     if base_revenue is None or shares_outstanding is None:
         from src.services.data_service import CompanyDataService, FinancialDataService
+        from src.services.valuation_models import company_dcf_base, resolve_shares_outstanding
 
         if base_revenue is None:
             statements = await FinancialDataService().get_latest_financial_statements(
@@ -171,10 +172,17 @@ async def monte_carlo_valuation(request: MonteCarloRequest):
             )
             if statements is None or not statements.revenue:
                 raise HTTPException(status_code=404, detail=f"找不到公司 {request.company_id} 的財務資料")
-            base_revenue = float(statements.revenue) * 1000  # 千元 → 元
+            # 千元 → 元，Q1–Q3 年初至今累計營收年化
+            base_revenue = company_dcf_base(statements).base_revenue
         if shares_outstanding is None:
             info = await CompanyDataService().get_company_basic_info(request.company_id)
-            shares_outstanding = (info or {}).get("outstanding_shares") or 1_000_000
+            shares_outstanding, reason = resolve_shares_outstanding((info or {}).get("outstanding_shares"))
+            if shares_outstanding is None:
+                # 模擬結果為每股價值分佈，無股數時無法給出有意義的數字
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"公司 {request.company_id} 缺流通股數（{reason}），請於請求提供 shares_outstanding",
+                )
 
     mc = MonteCarloDCF(
         base_revenue=base_revenue,
