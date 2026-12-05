@@ -24,6 +24,7 @@ from src.api.endpoints.auth import get_current_user
 from src.core.database import get_sync_session as get_db
 from src.mcp_server.server import MCPServer
 from src.ai_agent.agent import FinancialAnalystAgent
+from src.ai_agent.llm_client import build_llm_client
 from src.models import User
 from src.schemas.requests import AgentAnalysisRequest
 from src.schemas.responses import StandardResponse
@@ -140,10 +141,10 @@ def get_agent(db: Session = Depends(get_db)) -> FinancialAnalystAgent:
         )
     
     if _agent is None:
+        # LLM_PROVIDER=anthropic（預設）或 xai（Grok）；詳見 src/ai_agent/llm_client.py
         _agent = FinancialAnalystAgent(
-            anthropic_api_key=os.getenv("ANTHROPIC_API_KEY"),
             mcp_server=_mcp_server,
-            model=os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-20250514")
+            llm_client=build_llm_client(),
         )
     
     return _agent
