@@ -52,3 +52,7 @@ htmlcov/
 
 # Node
 node_modules/
+
+# 手動檢查腳本與歷史文件不進映像
+scripts/manual_checks/
+docs/
