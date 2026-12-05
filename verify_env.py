@@ -222,7 +222,7 @@ def main():
             return 0
         else:
             print("⚠️ 部分檢查失敗，請修復後再啟動系統。")
-            print("\n參考文件: ENV_SETUP_GUIDE.md")
+            print("\n參考文件: docs/guides/ENV_SETUP_GUIDE.md")
             return 1
     else:
         print("\n✗ 部分必要環境變數缺失")

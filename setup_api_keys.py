@@ -210,7 +210,7 @@ def main():
             print("\n📝 後續步驟:")
             print("   1. 重新啟動應用程式以載入新配置")
             print("   2. 執行測試確認API連線正常:")
-            print("      python test_multi_sources.py")
+            print("      python scripts/manual_checks/test_multi_sources.py")
             print("   3. 開始使用增強版市場資料API")
             
             return True

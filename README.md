@@ -9,6 +9,18 @@ AEV-v2c 提供財務報表分析、企業評價及風險分析工具，主要面
 
 > **專案狀態：早期開發。** 下列功能已有原始碼或測試，不代表所有外部資料來源、部署環境或完整使用流程均已驗證。模型輸出是研究與教學輔助，不是投資建議、會計師查核意見或 IFRS 13 合規認證。請自行核對資料、假設、幣別及單位。
 
+## English overview
+
+AEV-v2c is a FastAPI backend plus a static browser workbench for Taiwan-market financial analysis:
+
+- **Valuation**: DCF, DDM, relative valuation, PEG and Monte Carlo DCF ([`valuation_models.py`](src/services/valuation_models.py), [`monte_carlo.py`](src/services/monte_carlo.py)).
+- **Financial statements**: 30+ ratios, peer comparison, risk scoring incl. Altman Z-Score.
+- **Documents**: PDF financial-report extraction and report generation.
+- **AI agent over MCP tools**: an LLM classifies the question and plans which financial tools to call; the server runs the tools and the LLM writes a Traditional Chinese report grounded in the tool output. The model is the planner and writer; the numbers come from the tools.
+- **Security baseline**: JWT auth, per-user rate limits, owner-bound task results, error responses without internals, pinned CI actions, Dependabot.
+
+Status: early stage, single maintainer, limited public adoption. Model output is a research aid, not investment advice.
+
 ## 已有實作與證據
 
 | 範圍 | 原始碼／測試 | 限制與注意事項 |
@@ -121,7 +133,11 @@ src/
   static/            # 瀏覽器工作區
   models.py          # 資料模型
 scripts/             # 初始化與檢查程式
+  manual_checks/     # 早期手動驗證腳本（不在 CI 內）
 tests/               # 自動化測試
+docs/
+  guides/            # 安裝、啟動與疑難排解指南
+  archive/           # 早期開發紀錄與測試報告（僅供參考）
 database/            # SQL 與示範資料
 deploy/azure/        # 選用的 Azure 部署範例
 ```
@@ -136,14 +152,14 @@ deploy/azure/        # 選用的 Azure 部署範例
 - 驗證外部資料來源可用性、權利限制及資料品質。
 - 以真實使用回饋決定功能優先順序，不虛構使用者或下載量。
 
-[DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) 等早期設計文件包含歷史規劃，不能當作目前全部功能均已完成的證據。
+[DEVELOPMENT_PLAN.md](docs/archive/DEVELOPMENT_PLAN.md) 等早期設計文件包含歷史規劃，不能當作目前全部功能均已完成的證據。
 
 ## 貢獻與安全
 
 - 請見 [CONTRIBUTING.md](CONTRIBUTING.md)。
 - 一般問題請透過 [Issues](https://github.com/goodchang77/AEV-v2c/issues) 提供去識別化的重現步驟。
 - 安全問題請依 [SECURITY.md](SECURITY.md) 私下回報；不要在公開 issue 張貼金鑰、客戶資料或可直接利用的細節。
-- 部署請先閱讀 [Azure 部署範例](deploy/azure/README.md) 與[公開交接檢查清單](NEW_PROJECT_HANDOVER.md)，自行預覽成本與設定；本機開發不需要 Azure。
+- 部署請先閱讀 [Azure 部署範例](deploy/azure/README.md) 與[公開交接檢查清單](docs/guides/NEW_PROJECT_HANDOVER.md)，自行預覽成本與設定；本機開發不需要 Azure。
 
 ## 授權與聯絡
 

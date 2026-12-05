@@ -12,7 +12,7 @@ from typing import Dict, List, Any
 import requests
 
 # 添加項目根目錄到Python路徑
-sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 # 元大0050前十大持股成分股清單
 YUANTA_0050_TOP10 = [

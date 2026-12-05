@@ -17,7 +17,7 @@ import json
 import time
 
 # 確保能找到 src 模組
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'src')))
 
 # NYSE 和 NASDAQ 前20大公司 (按市值排序)
 TEST_US_COMPANIES = {

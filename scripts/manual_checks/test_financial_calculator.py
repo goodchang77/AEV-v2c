@@ -8,7 +8,7 @@ from pathlib import Path
 from decimal import Decimal
 
 # 添加項目根目錄到Python路徑
-sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from src.services.financial_calculator import FinancialCalculator, FinancialStatements
 
