@@ -8,7 +8,7 @@ import sys
 import os
 
 # 添加專案路徑
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
 
 from src.services.yahoo_finance_service import YahooFinanceService
 from src.core.cache import get_cache_manager

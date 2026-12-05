@@ -86,7 +86,7 @@ class AlertMonitor:
                 "timestamp": datetime.now().isoformat(),
                 "details": {
                     "status": "not_implemented",
-                    "reference": "請參考 INTEGRATION_GUIDE.md"
+                    "reference": "請參考 docs/guides/INTEGRATION_GUIDE.md"
                 }
             }
         ]

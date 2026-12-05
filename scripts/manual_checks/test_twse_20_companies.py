@@ -15,7 +15,7 @@ from typing import Dict, List, Optional
 import json
 
 # 確保能找到 src 模組
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'src')))
 
 # 20家不同產業的代表性公司
 TEST_COMPANIES = {

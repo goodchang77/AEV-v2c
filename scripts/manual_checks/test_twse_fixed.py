@@ -7,7 +7,7 @@ import asyncio
 import sys
 import os
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '.'))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
 
 from src.services.market_data_sources import TWSEDataSource
 from src.services.twse_backup import TWSEBackupSource

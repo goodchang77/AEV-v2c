@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 # 添加項目根目錄到Python路徑
-sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from src.services.pdf_processor import FinancialPDFProcessor
 
@@ -22,7 +22,7 @@ async def test_pdf_processing():
     # 測試PDF文件路徑
     # 測試PDF文件路徑
     # 使用相對路徑以兼容不同環境
-    base_dir = Path(__file__).parent.parent
+    base_dir = Path(__file__).resolve().parents[2]
     pdf_path = base_dir / "testdata" / "NVDSA Q2FY25-CFO-Commentary.pdf"
     
     if not os.path.exists(pdf_path):

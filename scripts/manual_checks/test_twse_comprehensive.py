@@ -14,7 +14,7 @@ from typing import Dict, List, Any
 import time
 
 # 確保能找到 src 模組
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'src')))
 
 class TWSEComprehensiveTester:
     """TWSE綜合功能測試器"""

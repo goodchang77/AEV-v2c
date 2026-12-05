@@ -17,7 +17,7 @@ import json
 import time
 
 # 確保能找到 src 模組
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'src')))
 
 # 精選12家代表性美國公司 (避免 API 限流)
 TEST_US_COMPANIES = {
