@@ -2,7 +2,7 @@
 AI Agent 協調層 (Financial Analyst Agent)
 ==========================================
 
-使用 Claude API 作為推理引擎，透過 MCP Server 調用財務分析工具。
+可切換推理引擎（Claude 或 xAI Grok，見 llm_client.py），透過 MCP Server 調用財務分析工具。
 
 核心功能:
 1. 任務規劃 (Task Planning) - 分析使用者問題，決定需要調用哪些工具
@@ -19,8 +19,9 @@ from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime
 from enum import Enum
 
-import anthropic
 from pydantic import BaseModel, Field
+
+from src.ai_agent.llm_client import AnthropicClient, DEFAULT_ANTHROPIC_MODEL, LLMClient
 
 from src.mcp_server.server import MCPServer, ToolResponse
 import structlog
@@ -88,7 +89,7 @@ class FinancialAnalystAgent:
     財務分析師 AI Agent
     
     特點:
-    1. 使用 Claude Sonnet 4 作為推理引擎
+    1. 推理引擎可切換：Claude（預設）或 xAI Grok
     2. 透過 MCP Server 調用 8 個財務分析工具
     3. 支援多步驟推理和工具編排
     4. 提供結構化的分析報告
@@ -96,14 +97,19 @@ class FinancialAnalystAgent:
     
     def __init__(
         self,
-        anthropic_api_key: str,
-        mcp_server: MCPServer,
-        model: str = "claude-sonnet-4-20250514",
-        role: AgentRole = AgentRole.FINANCIAL_ANALYST
+        anthropic_api_key: Optional[str] = None,
+        mcp_server: Optional[MCPServer] = None,
+        model: str = DEFAULT_ANTHROPIC_MODEL,
+        role: AgentRole = AgentRole.FINANCIAL_ANALYST,
+        llm_client: Optional[LLMClient] = None,
     ):
-        self.client = anthropic.AsyncAnthropic(api_key=anthropic_api_key)
+        if mcp_server is None:
+            raise ValueError("mcp_server is required")
+        # 未指定 llm_client 時維持既有行為：以 Claude 作為推理引擎
+        self.llm = llm_client or AnthropicClient(api_key=anthropic_api_key, model=model)
         self.mcp_server = mcp_server
-        self.model = model
+        self.model = self.llm.model
+        self.provider = self.llm.provider
         self.role = role
         
         # Agent系統提示詞
@@ -111,7 +117,8 @@ class FinancialAnalystAgent:
         
         logger.info(
             "Financial Analyst Agent initialized",
-            model=model,
+            provider=self.provider,
+            model=self.model,
             role=role.value,
             available_tools=len(mcp_server.tools)
         )
@@ -308,13 +315,7 @@ class FinancialAnalystAgent:
 
 請只回答任務類型代碼(例如: company_analysis)，不要有其他文字。"""
         
-        response = await self.client.messages.create(
-            model=self.model,
-            max_tokens=50,
-            messages=[{"role": "user", "content": classification_prompt}]
-        )
-        
-        task_type_str = response.content[0].text.strip()
+        task_type_str = (await self.llm.complete(classification_prompt, max_tokens=50)).strip()
         
         try:
             return TaskType(task_type_str)
@@ -367,14 +368,8 @@ class FinancialAnalystAgent:
 - 輸入參數完整且符合工具定義
 - 只選擇必要的工具，不要過度調用"""
         
-        response = await self.client.messages.create(
-            model=self.model,
-            max_tokens=2000,
-            messages=[{"role": "user", "content": planning_prompt}]
-        )
-        
         # 解析JSON回應
-        response_text = response.content[0].text
+        response_text = await self.llm.complete(planning_prompt, max_tokens=2000)
         
         # 提取JSON (可能被```json包裹)
         if "```json" in response_text:
@@ -531,14 +526,7 @@ class FinancialAnalystAgent:
 
 請開始撰寫報告:"""
         
-        response = await self.client.messages.create(
-            model=self.model,
-            max_tokens=4000,
-            system=self.system_prompt,
-            messages=[{"role": "user", "content": synthesis_prompt}]
-        )
-        
-        return response.content[0].text
+        return await self.llm.complete(synthesis_prompt, max_tokens=4000, system=self.system_prompt)
 
 
 # ============================================================================

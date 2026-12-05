@@ -112,9 +112,14 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: Optional[str] = None
     SMTP_USE_TLS: bool = True
 
-    # AI Agent 設定
+    # AI Agent 設定（LLM_PROVIDER: anthropic 或 xai；實際讀取見 src/ai_agent/llm_client.py）
+    LLM_PROVIDER: str = "anthropic"
     ANTHROPIC_API_KEY: Optional[str] = None
     ANTHROPIC_MODEL: str = "claude-sonnet-4-20250514"
+    XAI_API_KEY: Optional[str] = None
+    XAI_MODEL: str = "grok-4.7"
+    XAI_BASE_URL: str = "https://api.x.ai/v1"
+    XAI_REASONING_EFFORT: Optional[str] = None
 
     # MCP Server 設定
     MCP_MAX_CONCURRENT_TOOLS: int = 5

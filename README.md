@@ -19,7 +19,7 @@ AEV-v2c 提供財務報表分析、企業評價及風險分析工具，主要面
 | 同業與風險分析 | [同業服務](src/services/peer_analysis.py)、[風險服務](src/services/risk_assessment.py) | 需核對同業範圍、期間及資料品質 |
 | 文件處理與報告 | [PDF 處理](src/services/pdf_processor.py)、[報告服務](src/services/report_service.py) | 擷取結果需人工複核；勿將機密文件送至未核准服務 |
 | 瀏覽器工作區 | [靜態介面](src/static/index.html) | 與後端及資料來源整合狀態依環境而異 |
-| AI Agent 與 MCP | [Agent 端點](src/api/endpoints/agent.py)、[MCP server](src/mcp_server/server.py) | 實驗性整合，可能需要額外依賴、API 金鑰與費用 |
+| AI Agent 與 MCP | [Agent 端點](src/api/endpoints/agent.py)、[MCP server](src/mcp_server/server.py)、[LLM 供應商層](src/ai_agent/llm_client.py)、[測試](tests/test_llm_providers.py) | 實驗性整合；推理引擎可選 Claude 或 xAI Grok，需自備 API 金鑰並自負費用 |
 | 自動化檢查 | [GitHub Actions](.github/workflows/ci.yml) | 最新實際結果請見 CI，不以歷史測試數量作保證 |
 
 ## 本機開發
@@ -74,6 +74,26 @@ uvicorn src.main:app --host 127.0.0.1 --port 8000 --reload
 - 資料庫管理與 TimescaleDB 是選用服務，請按實際需要啟動。
 
 舊版 [start.sh](start.sh) 仍可作參考，但它使用 `docker-compose` 執行檔，且 API 綁定 `0.0.0.0`；只有 `docker compose` 的環境需另作相容處理。本 README 的明確步驟優先，不宣稱跨平台一鍵安裝已驗證。
+
+### AI Agent 推理引擎：Claude 或 Grok
+
+AI Agent 先請模型分類問題、規劃要呼叫的 MCP 財務工具（財務比率、DCF、風險、同業比較等），由伺服器執行工具後，再請模型依工具數據撰寫繁中報告。模型只負責規劃與撰寫；數字來自工具計算。
+
+在 `.env` 設定 `LLM_PROVIDER` 即可切換，未設定時維持 Claude：
+
+```bash
+# xAI Grok（OpenAI 相容 Chat Completions API）
+LLM_PROVIDER=xai
+XAI_API_KEY=...            # 在 https://console.x.ai 建立
+XAI_MODEL=grok-4.7         # 選填
+XAI_REASONING_EFFORT=low   # 選填：low / medium / high
+
+# 或 Claude（預設）
+LLM_PROVIDER=anthropic
+ANTHROPIC_API_KEY=...
+```
+
+`/api/v1/agent/analyze` 需登入，並有每位使用者速率限制與全域併發上限；LLM 錯誤回應不會帶出金鑰或提示詞。自動化測試以假傳輸層驗證兩種供應商的請求格式，不呼叫真實 API。
 
 ## 測試與 CI
 
