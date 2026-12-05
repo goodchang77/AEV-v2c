@@ -224,7 +224,10 @@ class FinancialDataService:
                     investing_cash_flow=statement.investing_cash_flow or Decimal('0'),
                     financing_cash_flow=statement.financing_cash_flow or Decimal('0'),
                     free_cash_flow=statement.free_cash_flow or Decimal('0'),
-                    capex=statement.capex or Decimal('0')
+                    capex=statement.capex or Decimal('0'),
+                    year_quarter=statement.year_quarter,
+                    report_type=statement.report_type,
+                    depreciation_amortization=statement.depreciation_amortization,
                 )
                 
         except Exception as e:

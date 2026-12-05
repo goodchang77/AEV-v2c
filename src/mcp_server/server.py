@@ -40,7 +40,7 @@ from src.mcp_server.tools import (
 )
 
 # 引入業務邏輯服務
-from src.services.valuation_models import DCFParameters, DCFValuationModel
+from src.services.valuation_models import DCFParameters, DCFValuationModel, derive_dcf_parameters
 from src.services.risk_assessment import RiskAssessmentEngine
 from src.services.data_service import CompanyDataService, FinancialDataService, IndustryDataService
 from src.services.report_service import ReportService
@@ -381,22 +381,49 @@ class MCPServer:
         self,
         input_data: DCFValuationInput
     ) -> Dict[str, Any]:
-        """執行DCF估值（對齊 DCFValuationModel）"""
+        """執行DCF估值（對齊 DCFValuationModel）
+
+        營運參數（EBITDA 利潤率、折舊率、稅率、資本支出率）由最新財報推導，
+        缺資料的欄位才沿用 DCFParameters 預設值；輸出的 assumption_sources
+        標明每個參數來源（input / derived / default），供報告揭露。
+        """
         fin_svc = FinancialDataService()
         statements = await fin_svc.get_latest_financial_statements(input_data.company_id)
         if statements is None or not statements.revenue:
             raise ValueError(f"找不到公司 {input_data.company_id} 的財務資料")
 
+        derived, sources = derive_dcf_parameters(statements)
+        explicit_discount = input_data.discount_rate is not None
         params = DCFParameters(
             revenue_growth_rates=input_data.revenue_growth_rates,
             terminal_growth_rate=input_data.terminal_growth_rate,
-            discount_rate=input_data.discount_rate or 0.10,
+            discount_rate=input_data.discount_rate if input_data.discount_rate is not None else 0.10,
+            **derived,
         )
         model = DCFValuationModel(params)
         result = await asyncio.to_thread(
             model.calculate_enterprise_value, float(statements.revenue)
         )
-        return _to_dict(result)
+        output = _to_dict(result)
+        output["assumptions"] = {
+            "revenue_growth_rates": params.revenue_growth_rates,
+            "terminal_growth_rate": params.terminal_growth_rate,
+            "discount_rate": params.discount_rate,
+            "ebitda_margin": params.ebitda_margin,
+            "depreciation_rate": params.depreciation_rate,
+            "tax_rate": params.tax_rate,
+            "capex_rate": params.capex_rate,
+            "working_capital_rate": params.working_capital_rate,
+        }
+        output["assumption_sources"] = {
+            "revenue_growth_rates": "input",
+            "terminal_growth_rate": "input",
+            "discount_rate": "input" if explicit_discount else "default",
+            **sources,
+            "working_capital_rate": "default",
+        }
+        output["statement_period"] = getattr(statements, "year_quarter", None)
+        return output
 
     async def _execute_risk_assessment(
         self,

@@ -52,6 +52,97 @@ class DCFParameters:
     company_risk_premium: float = 0.01
 
 
+# 由財報推導的公司別 DCF 營運參數（其餘欄位沿用 DCFParameters 預設值）
+DERIVABLE_DCF_FIELDS = ("ebitda_margin", "depreciation_rate", "tax_rate", "capex_rate")
+TAX_RATE_BOUNDS = (0.0, 0.35)
+
+
+def _as_float(value) -> Optional[float]:
+    """Decimal/數字轉 float；None、非數字、非有限值回傳 None"""
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def derive_dcf_parameters(statements) -> Tuple[Dict[str, float], Dict[str, str]]:
+    """
+    由最新一期財報推導公司別 DCF 參數。
+
+    Returns ``(values, sources)``: ``values`` holds only the fields that could
+    be derived (pass them as DCFParameters overrides); ``sources`` describes
+    every field in DERIVABLE_DCF_FIELDS as ``"derived: <formula>"`` or
+    ``"default"``.
+
+    - ebitda_margin: ebitda / revenue; else (operating_income + D&A) / revenue;
+      else operating_income / revenue (conservative, D&A unknown).
+    - depreciation_rate: D&A / revenue; else (ebitda - operating_income) / revenue.
+    - tax_rate: tax_expense / pretax_income, clamped to TAX_RATE_BOUNDS.
+    - capex_rate: |capex| / revenue.
+
+    All are flow/flow ratios, so year-to-date quarterly data needs no
+    annualisation. The statement loader maps NULL to 0, so a zero ebitda,
+    operating_income, tax_expense or capex is treated as "no data".
+    """
+    values: Dict[str, float] = {}
+    sources: Dict[str, str] = {name: "default" for name in DERIVABLE_DCF_FIELDS}
+
+    revenue = _as_float(getattr(statements, "revenue", None))
+    if not revenue or revenue <= 0:
+        return values, sources
+
+    ebitda = _as_float(getattr(statements, "ebitda", None)) or None
+    operating_income = _as_float(getattr(statements, "operating_income", None))
+    da = _as_float(getattr(statements, "depreciation_amortization", None))
+    da = abs(da) if da else None
+    pretax_income = _as_float(getattr(statements, "pretax_income", None))
+    tax_expense = _as_float(getattr(statements, "tax_expense", None))
+    capex = _as_float(getattr(statements, "capex", None))
+
+    # EBITDA 利潤率
+    margin, source = None, None
+    if ebitda is not None:
+        margin, source = ebitda / revenue, "derived: ebitda / revenue"
+    elif operating_income and da is not None:
+        margin = (operating_income + da) / revenue
+        source = "derived: (operating_income + depreciation_amortization) / revenue"
+    elif operating_income:
+        margin = operating_income / revenue
+        source = "derived: operating_income / revenue (conservative: D&A unavailable)"
+    if margin is not None and -1.0 <= margin <= 1.0:
+        values["ebitda_margin"], sources["ebitda_margin"] = margin, source
+
+    # 折舊攤銷率
+    rate, source = None, None
+    if da is not None:
+        rate, source = da / revenue, "derived: depreciation_amortization / revenue"
+    elif ebitda is not None and operating_income and ebitda > operating_income:
+        rate, source = (ebitda - operating_income) / revenue, "derived: (ebitda - operating_income) / revenue"
+    if rate is not None and 0.0 <= rate <= 1.0:
+        values["depreciation_rate"], sources["depreciation_rate"] = rate, source
+
+    # 有效稅率
+    if pretax_income and pretax_income > 0 and tax_expense:
+        raw = tax_expense / pretax_income
+        lo, hi = TAX_RATE_BOUNDS
+        clamped = min(hi, max(lo, raw))
+        values["tax_rate"] = clamped
+        sources["tax_rate"] = "derived: tax_expense / pretax_income" + (
+            f" (clamped from {raw:.4f})" if clamped != raw else ""
+        )
+
+    # 資本支出率
+    if capex:
+        rate = abs(capex) / revenue
+        if rate <= 1.0:
+            values["capex_rate"], sources["capex_rate"] = rate, "derived: |capex| / revenue"
+
+    return values, sources
+
+
 @dataclass
 class DDMParameters:
     """DDM股利折現模型參數"""
