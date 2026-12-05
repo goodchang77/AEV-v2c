@@ -23,6 +23,14 @@ from src.services.peer_analysis import PeerCompanyData, IndustryBenchmark
 logger = get_logger("data_service")
 
 
+def _ratio_calculation_method(ratios) -> str:
+    """financial_ratios.calculation_method：記錄 flow 項目是否經 YTD 年化（4/n）"""
+    k = getattr(ratios, "annualization_factor", 1.0) or 1.0
+    if k == 1.0:
+        return "standard"
+    return f"ytd_annualized_4/{round(4 / k)}"
+
+
 class CompanyDataService:
     """公司資料服務"""
     
@@ -224,7 +232,10 @@ class FinancialDataService:
                     investing_cash_flow=statement.investing_cash_flow or Decimal('0'),
                     financing_cash_flow=statement.financing_cash_flow or Decimal('0'),
                     free_cash_flow=statement.free_cash_flow or Decimal('0'),
-                    capex=statement.capex or Decimal('0')
+                    capex=statement.capex or Decimal('0'),
+                    year_quarter=statement.year_quarter,
+                    report_type=statement.report_type,
+                    depreciation_amortization=statement.depreciation_amortization,
                 )
                 
         except Exception as e:
@@ -343,6 +354,7 @@ class FinancialDataService:
                     existing_ratio.operating_margin = ratios.operating_margin
                     existing_ratio.net_margin = ratios.net_margin
                     existing_ratio.ebitda_margin = ratios.ebitda_margin
+                    existing_ratio.calculation_method = _ratio_calculation_method(ratios)
                 else:
                     # 建立新記錄
                     new_ratio = FinancialRatio(
@@ -364,7 +376,8 @@ class FinancialDataService:
                         gross_margin=ratios.gross_margin,
                         operating_margin=ratios.operating_margin,
                         net_margin=ratios.net_margin,
-                        ebitda_margin=ratios.ebitda_margin
+                        ebitda_margin=ratios.ebitda_margin,
+                        calculation_method=_ratio_calculation_method(ratios)
                     )
                     session.add(new_ratio)
                 

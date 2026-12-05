@@ -23,6 +23,7 @@ from sqlalchemy import text
 from src.core.database import get_sync_session
 from src.core.exceptions import FinancialDataNotFoundError
 from src.core.logging import get_logger
+from src.services.financial_calculator import ytd_annualization_factor
 
 logger = get_logger("risk_assessment")
 
@@ -126,6 +127,9 @@ class RiskAssessmentEngine:
         - X3 = 息前稅前盈餘(以營業利益近似) / 總資產
         - X4 = 股東權益 / 總負債（無市值資料時以帳面值近似）
         - X5 = 營收 / 總資產
+
+        X3、X5 為損益 flow / 資產負債 stock；季報（Q1–Q3 為年初至今累計）
+        的 flow 依 ytd_annualization_factor 年化（4/n），Q4 與年報不調整。
         """
         financials = self._get_latest_financials(company_id)
         if not financials:
@@ -133,15 +137,16 @@ class RiskAssessmentEngine:
 
         total_assets = financials.get("total_assets")
         total_liabilities = financials.get("total_liabilities")
+        k = ytd_annualization_factor(financials.get("report_type"), financials.get("year_quarter"))
 
         x1 = _safe_div(
             (financials.get("current_assets") or 0) - (financials.get("current_liabilities") or 0),
             total_assets,
         )
         x2 = _safe_div(financials.get("retained_earnings"), total_assets)
-        x3 = _safe_div(financials.get("operating_income"), total_assets)
+        x3 = _safe_div(financials.get("operating_income"), total_assets) * k
         x4 = _safe_div(financials.get("shareholders_equity"), total_liabilities)
-        x5 = _safe_div(financials.get("revenue"), total_assets)
+        x5 = _safe_div(financials.get("revenue"), total_assets) * k
 
         z_score = self.compute_altman_z_score(x1, x2, x3, x4, x5)
 
@@ -170,6 +175,7 @@ class RiskAssessmentEngine:
                 "X4_market_to_book_leverage": round(x4, 4),
                 "X5_asset_turnover": round(x5, 4),
             },
+            "annualization_factor": round(k, 4),
             "interpretation": self._interpret_z_score(z_score),
         }
 
