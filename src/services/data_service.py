@@ -224,7 +224,10 @@ class FinancialDataService:
                     investing_cash_flow=statement.investing_cash_flow or Decimal('0'),
                     financing_cash_flow=statement.financing_cash_flow or Decimal('0'),
                     free_cash_flow=statement.free_cash_flow or Decimal('0'),
-                    capex=statement.capex or Decimal('0')
+                    capex=statement.capex or Decimal('0'),
+                    year_quarter=statement.year_quarter,
+                    report_type=statement.report_type,
+                    depreciation_amortization=statement.depreciation_amortization,
                 )
                 
         except Exception as e:
@@ -292,7 +295,10 @@ class FinancialDataService:
     async def calculate_and_store_ratios(self, company_id: str) -> bool:
         """
         計算並儲存財務比率
-        
+
+        比率的期別（year_quarter）取自計算所依據的那一期財務報表，
+        不可寫死；若報表沒有期別則不寫入，以免覆蓋錯誤期別的資料。
+
         Args:
             company_id: 公司代碼
             
@@ -304,6 +310,11 @@ class FinancialDataService:
             current_statements = await self.get_latest_financial_statements(company_id)
             if not current_statements:
                 logger.warning(f"找不到公司財務報表: {company_id}")
+                return False
+
+            year_quarter = current_statements.year_quarter
+            if not year_quarter:
+                logger.warning(f"財務報表缺少期別，略過比率儲存: {company_id}")
                 return False
             
             # 計算財務比率
@@ -317,7 +328,7 @@ class FinancialDataService:
                 stmt = select(FinancialRatio).where(
                     and_(
                         FinancialRatio.company_id == company_id,
-                        FinancialRatio.year_quarter == "2024Q3"  # 示例期別
+                        FinancialRatio.year_quarter == year_quarter
                     )
                 )
                 
@@ -347,7 +358,7 @@ class FinancialDataService:
                     # 建立新記錄
                     new_ratio = FinancialRatio(
                         company_id=company_id,
-                        year_quarter="2024Q3",  # 示例期別
+                        year_quarter=year_quarter,
                         debt_to_asset_ratio=ratios.debt_to_asset_ratio,
                         debt_to_equity_ratio=ratios.debt_to_equity_ratio,
                         equity_ratio=ratios.equity_ratio,

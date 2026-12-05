@@ -63,6 +63,11 @@ class FinancialStatements:
     free_cash_flow: Decimal
     capex: Decimal
 
+    # 期別與補充欄位（選填；由 FinancialDataService 載入時帶入）
+    year_quarter: Optional[str] = None
+    report_type: Optional[str] = None
+    depreciation_amortization: Optional[Decimal] = None
+
 
 @dataclass
 class FinancialRatios:
