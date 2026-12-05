@@ -107,6 +107,20 @@ ANTHROPIC_API_KEY=...
 
 `/api/v1/agent/analyze` 需登入，並有每位使用者速率限制與全域併發上限；LLM 錯誤回應不會帶出金鑰或提示詞。自動化測試以假傳輸層驗證兩種供應商的請求格式，不呼叫真實 API。
 
+### 匯入 MOPS 官方完整財報
+
+DCF 的資本支出率、折舊率與淨負債需要現金流量表與借款明細。以下指令從公開資訊觀測站 XBRL 資訊平台（`mopsov.twse.com.tw/server-java/t164sb01`，一般業合併報表）擷取單一公司單一期的資產負債表、綜合損益表與現金流量表，冪等寫入 `financial_statements`：
+
+```bash
+DATABASE_URL=postgresql://... python -m scripts.import_mops_statements --company 2330 --year 2026 --quarter 3
+# 民國年亦可（--year 115）；--dry-run 只擷取解析、不寫入
+```
+
+- 每次一個請求，含逾時與指數退避重試；請勿平行大量抓取。
+- 金額單位為千元；Q1–Q3 損益與現金流量為年初至今累計（下游以 `ytd_annualization_factor` 年化）。
+- 每期存成一列 `statement_type='IS'` 的合併列（所有讀取端都看得到）；`capex` 存正值流出，`short_term_debt` = 短期借款 + 應付短期票券 + 一年內到期長期負債，`long_term_debt` = 應付公司債 + 長期借款。
+- 金融保險業的會計項目代碼不同，目前會明確拒絕而不是錯誤對應。對應規則見 [src/services/mops_statements.py](src/services/mops_statements.py)。
+
 ## 測試與 CI
 
 測試依賴已列在 [requirements.txt](requirements.txt)，沒有獨立的 `requirements-dev.txt`。
